@@ -1,47 +1,120 @@
 package com.example.mandiledger
 
+import android.app.KeyguardManager
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
-import com.example.mandiledger.ui.theme.MandiLedgerTheme
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.mandiledger.core.ui.AppLockGate
+import dagger.hilt.android.AndroidEntryPoint
+import com.example.mandiledger.core.ui.MandiLedgerApp
+import com.example.mandiledger.core.ui.theme.MandiLedgerTheme
+import com.example.mandiledger.settings.AppPreferencesViewModel
+import com.example.mandiledger.settings.AppThemePreference
+import com.example.mandiledger.settings.AppLockAuthenticator
 
-class MainActivity : ComponentActivity() {
+@AndroidEntryPoint
+class MainActivity : AppCompatActivity() {
+    private var credentialResult: ((Boolean) -> Unit)? = null
+    private val credentialLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            credentialResult?.invoke(result.resultCode == RESULT_OK)
+            credentialResult = null
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MandiLedgerTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
+            val preferencesViewModel: AppPreferencesViewModel = hiltViewModel()
+            val preferences by preferencesViewModel.state.collectAsStateWithLifecycle()
+            val darkTheme = when (preferences.theme) {
+                AppThemePreference.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
+                AppThemePreference.LIGHT -> false
+                AppThemePreference.DARK -> true
+            }
+            MandiLedgerTheme(darkTheme = darkTheme) {
+                AppLockGate(
+                    enabled = preferences.appLockEnabled,
+                    onAuthenticate = ::authenticate,
+                    onAuthenticateWithPin = ::confirmDeviceCredential
+                ) {
+                    MandiLedgerApp()
                 }
             }
         }
     }
-}
 
-@Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
-}
+    private fun authenticate(onAuthenticated: (Boolean) -> Unit) {
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (!AppLockAuthenticator.canAuthenticate(this)) {
+            onAuthenticated(false)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
+            BiometricManager.from(this).canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG
+            ) != BiometricManager.BIOMETRIC_SUCCESS
+        ) {
+            onAuthenticated(false)
+            return
+        }
 
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-    MandiLedgerTheme {
-        Greeting("Android")
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: BiometricPrompt.AuthenticationResult
+                ) {
+                    onAuthenticated(true)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    onAuthenticated(false)
+                }
+            }
+        )
+        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(getString(com.example.mandiledger.R.string.biometric_prompt_title))
+            .setSubtitle(getString(com.example.mandiledger.R.string.biometric_prompt_subtitle))
+            .setAllowedAuthenticators(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    authenticators
+                } else {
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG
+                }
+            )
+            .apply {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    setNegativeButtonText(getString(com.example.mandiledger.R.string.cancel))
+                }
+            }
+            .build()
+        prompt.authenticate(promptInfo)
+    }
+
+    private fun confirmDeviceCredential(onAuthenticated: (Boolean) -> Unit) {
+        val keyguard = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        val intent = keyguard.createConfirmDeviceCredentialIntent(
+            getString(com.example.mandiledger.R.string.biometric_prompt_title),
+            getString(com.example.mandiledger.R.string.biometric_prompt_subtitle)
+        )
+        if (intent == null) {
+            onAuthenticated(false)
+            return
+        }
+        credentialResult = onAuthenticated
+        credentialLauncher.launch(intent)
     }
 }
