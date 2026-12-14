@@ -33,11 +33,16 @@ data class SaleEntity(
     val partyId: Long,
     val productId: Long,
     val qtyBags: Int,
+    val qtyKg: Int = 0,
+    val stockWeightGrams: Long = 0,
+    val soldInKg: Boolean = false,
     val ratePerBagPaise: Long,
     val totalPaise: Long,
     val paidPaise: Long,
     val paymentMode: PaymentMode,
     val notes: String?,
     val isDeleted: Boolean = false,
-    val editHistoryNote: String? = null
+    val editHistoryNote: String? = null,
+    val discountPaise: Long = 0,
+    val discountDate: Int? = null
 )

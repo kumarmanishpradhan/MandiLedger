@@ -1,9 +1,9 @@
-package com.example.mandiledger
+﻿package com.example.mandiledger
 
 import android.app.KeyguardManager
-import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
@@ -21,6 +21,7 @@ import com.example.mandiledger.core.ui.theme.MandiLedgerTheme
 import com.example.mandiledger.settings.AppPreferencesViewModel
 import com.example.mandiledger.settings.AppThemePreference
 import com.example.mandiledger.settings.AppLockAuthenticator
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 
 @AndroidEntryPoint
 class MainActivity : AppCompatActivity() {
@@ -32,7 +33,11 @@ class MainActivity : AppCompatActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        val splashUntil = SystemClock.elapsedRealtime() + SPLASH_DURATION_MS
+        splashScreen.setKeepOnScreenCondition { SystemClock.elapsedRealtime() < splashUntil }
+
         enableEdgeToEdge()
         setContent {
             val preferencesViewModel: AppPreferencesViewModel = hiltViewModel()
@@ -86,8 +91,8 @@ class MainActivity : AppCompatActivity() {
             }
         )
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(getString(com.example.mandiledger.R.string.biometric_prompt_title))
-            .setSubtitle(getString(com.example.mandiledger.R.string.biometric_prompt_subtitle))
+            .setTitle(getString(R.string.biometric_prompt_title))
+            .setSubtitle(getString(R.string.biometric_prompt_subtitle))
             .setAllowedAuthenticators(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     authenticators
@@ -97,7 +102,7 @@ class MainActivity : AppCompatActivity() {
             )
             .apply {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                    setNegativeButtonText(getString(com.example.mandiledger.R.string.cancel))
+                    setNegativeButtonText(getString(R.string.cancel))
                 }
             }
             .build()
@@ -107,8 +112,8 @@ class MainActivity : AppCompatActivity() {
     private fun confirmDeviceCredential(onAuthenticated: (Boolean) -> Unit) {
         val keyguard = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
         val intent = keyguard.createConfirmDeviceCredentialIntent(
-            getString(com.example.mandiledger.R.string.biometric_prompt_title),
-            getString(com.example.mandiledger.R.string.biometric_prompt_subtitle)
+            getString(R.string.biometric_prompt_title),
+            getString(R.string.biometric_prompt_subtitle)
         )
         if (intent == null) {
             onAuthenticated(false)
@@ -116,5 +121,9 @@ class MainActivity : AppCompatActivity() {
         }
         credentialResult = onAuthenticated
         credentialLauncher.launch(intent)
+    }
+
+    private companion object {
+        const val SPLASH_DURATION_MS = 2_000L
     }
 }

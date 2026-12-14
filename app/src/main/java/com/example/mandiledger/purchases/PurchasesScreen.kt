@@ -3,6 +3,8 @@ package com.example.mandiledger.purchases
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +29,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -51,16 +54,26 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.mandiledger.core.db.PartyEntity
 import com.example.mandiledger.core.db.ProductName
 import com.example.mandiledger.core.ui.formatPaise
+import com.example.mandiledger.core.ui.formatStockGrams
 import com.example.mandiledger.R
 
 @Composable
-fun PurchasesScreen(viewModel: PurchaseEntryViewModel = hiltViewModel()) {
+@OptIn(ExperimentalLayoutApi::class)
+fun PurchasesScreen(
+    onHistoryClick: () -> Unit,
+    viewModel: PurchaseEntryViewModel = hiltViewModel()
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var pickerExpanded by remember { mutableStateOf(false) }
     var addSupplierVisible by remember { mutableStateOf(false) }
     var supplierName by remember { mutableStateOf("") }
     var supplierPhone by remember { mutableStateOf("") }
+    var supplierAddress by remember { mutableStateOf("") }
+    var supplierEmail by remember { mutableStateOf("") }
+    var addProductVisible by remember { mutableStateOf(false) }
+    var productTypeName by remember { mutableStateOf("") }
+    var productCategory by remember { mutableStateOf(ProductName.POTATO) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.saved) {
@@ -79,7 +92,19 @@ fun PurchasesScreen(viewModel: PurchaseEntryViewModel = hiltViewModel()) {
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(stringResource(R.string.new_purchase), style = MaterialTheme.typography.headlineMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(R.string.new_purchase),
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                    TextButton(onClick = onHistoryClick) {
+                        Text(stringResource(R.string.purchase_history))
+                    }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.supplier), style = MaterialTheme.typography.titleLarge)
                     SupplierPicker(
@@ -101,15 +126,31 @@ fun PurchasesScreen(viewModel: PurchaseEntryViewModel = hiltViewModel()) {
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.product), style = MaterialTheme.typography.titleLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         state.products.forEach { product ->
                             FilterChip(
                                 selected = product.id == state.selectedProductId,
                                 onClick = { viewModel.selectProduct(product.id) },
-                                label = { Text(product.name.label()) },
+                                label = {
+                                    Text(product.variantName ?: product.name.label())
+                                },
                                 enabled = !state.isSaving
                             )
                         }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            productTypeName = ""
+                            productCategory = ProductName.POTATO
+                            addProductVisible = true
+                        },
+                        enabled = !state.isSaving
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Text(stringResource(R.string.add_product_type))
                     }
                     state.productError?.let { FormError(it) }
                 }
@@ -129,12 +170,55 @@ fun PurchasesScreen(viewModel: PurchaseEntryViewModel = hiltViewModel()) {
                         value = state.ratePerBagRupees,
                         onValueChange = viewModel::updateRate,
                         modifier = Modifier.weight(1.4f),
-                        label = { Text(stringResource(R.string.rate_per_bag_rupees)) },
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (state.usesPerKgPricing) {
+                                        R.string.rate_per_kg_rupees
+                                    } else {
+                                        R.string.rate_per_bag_rupees
+                                    }
+                                )
+                            )
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         enabled = !state.isSaving,
                         singleLine = true,
                         isError = state.rateError != null,
                         supportingText = state.rateError?.let { { Text(it) } }
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.bag_weights_heading),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    state.bagWeightsKg.forEachIndexed { index, weight ->
+                        OutlinedTextField(
+                            value = weight,
+                            onValueChange = { viewModel.updateBagWeight(index, it) },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = {
+                                Text(stringResource(R.string.bag_weight_number, index + 1))
+                            },
+                            suffix = { Text(stringResource(R.string.kilogram_unit)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            enabled = !state.isSaving,
+                            singleLine = true,
+                            isError = state.bagWeightsGrams == null
+                        )
+                    }
+                    Text(
+                        stringResource(
+                            R.string.total_weight_summary,
+                            state.totalWeightGrams?.let(::formatStockGrams) ?: "—"
+                        ),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        stringResource(R.string.purchase_weight_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
@@ -221,15 +305,29 @@ fun PurchasesScreen(viewModel: PurchaseEntryViewModel = hiltViewModel()) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         singleLine = true
                     )
+                    OutlinedTextField(
+                        value = supplierAddress,
+                        onValueChange = { supplierAddress = it },
+                        label = { Text(stringResource(R.string.address_optional)) }
+                    )
+                    OutlinedTextField(
+                        value = supplierEmail,
+                        onValueChange = { supplierEmail = it },
+                        label = { Text(stringResource(R.string.email_optional)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true
+                    )
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.addSupplier(supplierName, supplierPhone)
+                        viewModel.addSupplier(supplierName, supplierPhone, supplierAddress, supplierEmail)
                         addSupplierVisible = false
                         supplierName = ""
                         supplierPhone = ""
+                        supplierAddress = ""
+                        supplierEmail = ""
                     },
                     enabled = supplierName.isNotBlank()
                 ) { Text(stringResource(R.string.add_supplier)) }
@@ -237,6 +335,50 @@ fun PurchasesScreen(viewModel: PurchaseEntryViewModel = hiltViewModel()) {
             dismissButton = {
                 TextButton(onClick = { addSupplierVisible = false }) {
                     Text(stringResource(R.string.cancel))
+                }
+
+                if (addProductVisible) {
+                    AlertDialog(
+                        onDismissRequest = { addProductVisible = false },
+                        title = { Text(stringResource(R.string.add_product_type)) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedTextField(
+                                    value = productTypeName,
+                                    onValueChange = { productTypeName = it },
+                                    label = { Text(stringResource(R.string.variant_name)) },
+                                    singleLine = true
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ProductName.entries.forEach { product ->
+                                        FilterChip(
+                                            selected = productCategory == product,
+                                            onClick = { productCategory = product },
+                                            label = { Text(product.label()) }
+                                        )
+                                    }
+                                }
+                                state.newProductError?.let { FormError(it) }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    viewModel.addProductVariant(productTypeName, productCategory)
+                                    addProductVisible = false
+                                    productTypeName = ""
+                                },
+                                enabled = productTypeName.isNotBlank()
+                            ) {
+                                Text(stringResource(R.string.add_product_type))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { addProductVisible = false }) {
+                                Text(stringResource(R.string.cancel))
+                            }
+                        }
+                    )
                 }
             }
         )
@@ -306,4 +448,6 @@ private fun FormError(message: String) {
 private fun ProductName.label(): String = when (this) {
     ProductName.POTATO -> stringResource(R.string.potato)
     ProductName.ONION -> stringResource(R.string.onion)
+    ProductName.GINGER -> stringResource(R.string.ginger)
+    ProductName.GARLIC -> stringResource(R.string.garlic)
 }

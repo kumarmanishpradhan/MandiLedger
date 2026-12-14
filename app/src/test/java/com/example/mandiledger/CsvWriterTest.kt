@@ -22,4 +22,18 @@ class CsvWriterTest {
             output.toString()
         )
     }
+
+    @Test
+    fun writesRequestedDatasetSchemaVersion() {
+        val output = StringWriter()
+        val csv = output.csvWriter()
+
+        csv.versionedHeader("sales", listOf("total", "less"), version = 2)
+        csv.flush()
+
+        assertEquals(
+            "# MandiLedger sales v2${System.lineSeparator()}total,less${System.lineSeparator()}",
+            output.toString()
+        )
+    }
 }

@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 data class PartyOutstandingBalance(
@@ -12,7 +13,10 @@ data class PartyOutstandingBalance(
     val name: String,
     val type: PartyType,
     val outstandingPaise: Long,
-    val oldestUnpaidDate: Int?
+    val oldestUnpaidDate: Int?,
+    val lastActivityDate: Int? = null,
+    val phone: String? = null,
+    val photoUri: String? = null
 )
 
 @Dao
@@ -22,6 +26,9 @@ interface PartyDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(party: PartyEntity): Long
+
+    @Update
+    suspend fun update(party: PartyEntity)
 
     @Query("SELECT * FROM parties WHERE id = :partyId")
     suspend fun getById(partyId: Long): PartyEntity?
@@ -33,7 +40,7 @@ interface PartyDao {
             CASE p.type
                 WHEN 'CUSTOMER' THEN
                     COALESCE((
-                        SELECT SUM(s.totalPaise - s.paidPaise)
+                        SELECT SUM(s.totalPaise - s.paidPaise - s.discountPaise)
                         FROM sales s
                         WHERE s.partyId = p.id AND s.isDeleted = 0
                     ), 0) - COALESCE((
@@ -69,11 +76,13 @@ interface PartyDao {
         SELECT
             p.id AS partyId,
             p.name AS name,
+            p.phone AS phone,
+            p.photoUri AS photoUri,
             p.type AS type,
             CASE p.type
                 WHEN 'CUSTOMER' THEN
                     p.openingBalancePaise + COALESCE((
-                        SELECT SUM(s.totalPaise - s.paidPaise)
+                        SELECT SUM(s.totalPaise - s.paidPaise - s.discountPaise)
                         FROM sales s
                         WHERE s.partyId = p.id AND s.isDeleted = 0
                     ), 0) - COALESCE((
@@ -102,7 +111,7 @@ interface PartyDao {
                     SELECT MIN(s.date)
                     FROM sales s
                     WHERE s.partyId = p.id AND s.isDeleted = 0
-                        AND s.totalPaise - s.paidPaise - COALESCE((
+                        AND s.totalPaise - s.paidPaise - s.discountPaise - COALESCE((
                             SELECT SUM(a.amountPaise)
                             FROM payment_allocations a
                             JOIN payments pay ON pay.id = a.paymentId
@@ -121,7 +130,28 @@ interface PartyDao {
                         ), 0) > 0
                 )
                 ELSE NULL
-            END AS oldestUnpaidDate
+            END AS oldestUnpaidDate,
+            CASE p.type
+                WHEN 'CUSTOMER' THEN (
+                    SELECT MAX(date) FROM (
+                        SELECT s.date AS date FROM sales s
+                        WHERE s.partyId = p.id AND s.isDeleted = 0
+                        UNION ALL
+                        SELECT pay.date AS date FROM payments pay
+                        WHERE pay.partyId = p.id AND pay.isDeleted = 0
+                    )
+                )
+                WHEN 'SUPPLIER' THEN (
+                    SELECT MAX(date) FROM (
+                        SELECT pu.date AS date FROM purchases pu
+                        WHERE pu.supplierId = p.id AND pu.isDeleted = 0
+                        UNION ALL
+                        SELECT pay.date AS date FROM payments pay
+                        WHERE pay.partyId = p.id AND pay.isDeleted = 0
+                    )
+                )
+                ELSE NULL
+            END AS lastActivityDate
         FROM parties p
         ORDER BY p.name COLLATE NOCASE
         """
@@ -130,10 +160,27 @@ interface PartyDao {
 
     @Query(
         """
+        SELECT partyId FROM sales
+        WHERE date BETWEEN :startEpochDay AND :endEpochDay AND isDeleted = 0
+        UNION
+        SELECT supplierId FROM purchases
+        WHERE date BETWEEN :startEpochDay AND :endEpochDay AND isDeleted = 0
+        UNION
+        SELECT partyId FROM payments
+        WHERE date BETWEEN :startEpochDay AND :endEpochDay AND isDeleted = 0
+        """
+    )
+    fun observePartyIdsWithActivityBetween(
+        startEpochDay: Int,
+        endEpochDay: Int
+    ): Flow<List<Long>>
+
+    @Query(
+        """
         SELECT MIN(date) FROM sales
         WHERE partyId = :partyId
             AND isDeleted = 0
-            AND totalPaise - paidPaise - COALESCE((
+            AND totalPaise - paidPaise - discountPaise - COALESCE((
                 SELECT SUM(a.amountPaise)
                 FROM payment_allocations a
                 JOIN payments pay ON pay.id = a.paymentId
@@ -157,4 +204,7 @@ interface PartyDao {
         """
     )
     suspend fun oldestUnpaidPurchaseDate(partyId: Long): Int?
+
+    @Query("SELECT COUNT(*) FROM parties WHERE type = 'CUSTOMER' AND lower(trim(name)) = lower(trim(:name))")
+    suspend fun countCustomersNamed(name: String): Int
 }

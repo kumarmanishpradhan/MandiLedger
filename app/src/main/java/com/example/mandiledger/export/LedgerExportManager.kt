@@ -11,6 +11,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
+import java.time.LocalDate
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
@@ -35,6 +36,9 @@ class LedgerExportManager @Inject constructor(
             check(workDirectory.mkdirs()) { "Could not create temporary export files." }
             try {
                 writeSales(File(workDirectory, "sales.csv"), startEpochDay, endEpochDay)
+                writeSalesSummary(File(workDirectory, "sales_summary.csv"), startEpochDay, endEpochDay)
+                writeCustomerCredits(File(workDirectory, "customer_credits.csv"))
+                writeSupplierPayables(File(workDirectory, "supplier_payables.csv"))
                 writePurchases(File(workDirectory, "purchases.csv"), startEpochDay, endEpochDay)
                 writePayments(File(workDirectory, "payments.csv"), startEpochDay, endEpochDay)
                 writeExpenses(File(workDirectory, "expenses.csv"), startEpochDay, endEpochDay)
@@ -210,14 +214,49 @@ class LedgerExportManager @Inject constructor(
         writeCsv(file, "sales", listOf(
             "id", "date", "party_id", "party_name", "segment", "product", "qty_bags",
             "rate_paise", "total_paise", "paid_paise", "payment_mode", "notes", "is_deleted",
-            "edit_history_note"
-        )) {
+            "edit_history_note", "discount_paise", "discount_date"
+        ), version = 2) {
             exportDao.sales(start, end).forEach { row ->
                 this.row(
                     row.id, row.date, row.partyId, row.partyName, row.segment, row.product,
                     row.qtyBags, row.ratePerBagPaise, row.totalPaise, row.paidPaise,
-                    row.paymentMode, row.notes, row.isDeleted.asCsvBoolean(), row.editHistoryNote
+                    row.paymentMode, row.notes, row.isDeleted.asCsvBoolean(), row.editHistoryNote,
+                    row.discountPaise, row.discountDate
                 )
+            }
+        }
+
+    private suspend fun writeSalesSummary(file: File, start: Int, end: Int) =
+        writeCsv(file, "sales_summary", listOf(
+            "period_start", "period_end", "sales_count", "gross_sales_paise",
+            "discount_paise", "net_sales_paise"
+        )) {
+            val summary = exportDao.salesSummary(start, end)
+            row(
+                LocalDate.ofEpochDay(start.toLong()),
+                LocalDate.ofEpochDay(end.toLong()),
+                summary.saleCount,
+                summary.totalSalesPaise,
+                summary.discountPaise,
+                summary.totalSalesPaise - summary.discountPaise
+            )
+        }
+
+    private suspend fun writeCustomerCredits(file: File) =
+        writeCsv(file, "customer_credits_current", listOf(
+            "party_id", "customer_name", "phone", "current_outstanding_paise"
+        )) {
+            exportDao.customersWithOutstandingCredit().forEach { party ->
+                row(party.partyId, party.name, party.phone, party.outstandingPaise)
+            }
+        }
+
+    private suspend fun writeSupplierPayables(file: File) =
+        writeCsv(file, "supplier_payables_current", listOf(
+            "party_id", "supplier_name", "phone", "current_outstanding_paise"
+        )) {
+            exportDao.suppliersWithOutstandingPayables().forEach { party ->
+                row(party.partyId, party.name, party.phone, party.outstandingPaise)
             }
         }
 
@@ -272,12 +311,12 @@ class LedgerExportManager @Inject constructor(
 
     private suspend fun writeParties(file: File) =
         writeCsv(file, "parties", listOf(
-            "id", "name", "phone", "type", "segment", "credit_limit_paise",
+            "id", "name", "phone", "address", "email", "type", "segment", "credit_limit_paise",
             "trusted", "opening_balance_paise", "created_at"
         )) {
             exportDao.parties().forEach { row ->
                 this.row(
-                    row.id, row.name, row.phone, row.type, row.segment, row.creditLimitPaise,
+                    row.id, row.name, row.phone, row.address, row.email, row.type, row.segment, row.creditLimitPaise,
                     row.isTrusted.asCsvBoolean(), row.openingBalancePaise, row.createdAt
                 )
             }
@@ -305,11 +344,12 @@ class LedgerExportManager @Inject constructor(
         file: File,
         dataset: String,
         columns: List<String>,
+        version: Int = 1,
         rows: suspend CsvWriter.() -> Unit
     ) {
         OutputStreamWriter(file.outputStream(), StandardCharsets.UTF_8).buffered().use { writer ->
             val csv = CsvWriter(writer)
-            csv.versionedHeader(dataset, columns)
+            csv.versionedHeader(dataset, columns, version)
             rows(csv)
         }
     }
@@ -326,6 +366,9 @@ class LedgerExportManager @Inject constructor(
         const val REQUIRED_TABLE_COUNT = 8
         val CSV_FILE_NAMES = listOf(
             "sales.csv",
+            "sales_summary.csv",
+            "customer_credits.csv",
+            "supplier_payables.csv",
             "purchases.csv",
             "payments.csv",
             "expenses.csv",

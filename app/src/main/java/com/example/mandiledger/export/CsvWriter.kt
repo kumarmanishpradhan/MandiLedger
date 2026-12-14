@@ -6,8 +6,9 @@ import java.io.Writer
 internal class CsvWriter(
     private val writer: BufferedWriter
 ) {
-    fun versionedHeader(dataset: String, columns: List<String>) {
-        row("# MandiLedger $dataset v1")
+    fun versionedHeader(dataset: String, columns: List<String>, version: Int = 1) {
+        require(version > 0) { "CSV schema version must be positive." }
+        row("# MandiLedger $dataset v$version")
         row(columns)
     }
 

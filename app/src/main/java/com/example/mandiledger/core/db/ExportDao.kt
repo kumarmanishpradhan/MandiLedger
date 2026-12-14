@@ -18,7 +18,9 @@ data class ExportSaleRow(
     val paymentMode: PaymentMode,
     val notes: String?,
     val isDeleted: Boolean,
-    val editHistoryNote: String?
+    val editHistoryNote: String?,
+    val discountPaise: Long,
+    val discountDate: String?
 )
 
 data class ExportPurchaseRow(
@@ -70,12 +72,27 @@ data class ExportPartyRow(
     val id: Long,
     val name: String,
     val phone: String?,
+    val address: String?,
+    val email: String?,
     val type: PartyType,
     val segment: PartySegment,
     val creditLimitPaise: Long,
     val isTrusted: Boolean,
     val openingBalancePaise: Long,
     val createdAt: String
+)
+
+data class ExportOutstandingPartyRow(
+    val partyId: Long,
+    val name: String,
+    val phone: String?,
+    val outstandingPaise: Long
+)
+
+data class ExportSalesSummary(
+    val saleCount: Int,
+    val totalSalesPaise: Long,
+    val discountPaise: Long
 )
 
 data class MlDatasetRow(
@@ -101,13 +118,98 @@ data class MlDatasetRow(
 
 @Dao
 interface ExportDao {
+    @Query(
+        """
+        SELECT COUNT(*) AS saleCount,
+            COALESCE(SUM(totalPaise), 0) AS totalSalesPaise,
+            COALESCE(SUM(discountPaise), 0) AS discountPaise
+        FROM sales
+        WHERE date BETWEEN :startEpochDay AND :endEpochDay AND isDeleted = 0
+        """
+    )
+    suspend fun salesSummary(startEpochDay: Int, endEpochDay: Int): ExportSalesSummary
+
+    @Query(
+        """
+        SELECT p.id AS partyId, p.name, p.phone,
+            p.openingBalancePaise +
+            COALESCE((
+                SELECT SUM(s.totalPaise - s.paidPaise - s.discountPaise)
+                FROM sales s
+                WHERE s.partyId = p.id AND s.isDeleted = 0
+            ), 0) -
+            COALESCE((
+                SELECT SUM(pay.amountPaise)
+                FROM payments pay
+                WHERE pay.partyId = p.id
+                    AND pay.direction = 'RECEIVED'
+                    AND pay.isDeleted = 0
+            ), 0) AS outstandingPaise
+        FROM parties p
+        WHERE p.type = 'CUSTOMER'
+            AND p.openingBalancePaise +
+            COALESCE((
+                SELECT SUM(s.totalPaise - s.paidPaise - s.discountPaise)
+                FROM sales s
+                WHERE s.partyId = p.id AND s.isDeleted = 0
+            ), 0) -
+            COALESCE((
+                SELECT SUM(pay.amountPaise)
+                FROM payments pay
+                WHERE pay.partyId = p.id
+                    AND pay.direction = 'RECEIVED'
+                    AND pay.isDeleted = 0
+            ), 0) > 0
+        ORDER BY p.name COLLATE NOCASE
+        """
+    )
+    suspend fun customersWithOutstandingCredit(): List<ExportOutstandingPartyRow>
+
+    @Query(
+        """
+        SELECT p.id AS partyId, p.name, p.phone,
+            p.openingBalancePaise +
+            COALESCE((
+                SELECT SUM(pu.totalPaise - pu.paidPaise)
+                FROM purchases pu
+                WHERE pu.supplierId = p.id AND pu.isDeleted = 0
+            ), 0) -
+            COALESCE((
+                SELECT SUM(pay.amountPaise)
+                FROM payments pay
+                WHERE pay.partyId = p.id
+                    AND pay.direction = 'PAID'
+                    AND pay.isDeleted = 0
+            ), 0) AS outstandingPaise
+        FROM parties p
+        WHERE p.type = 'SUPPLIER'
+            AND p.openingBalancePaise +
+            COALESCE((
+                SELECT SUM(pu.totalPaise - pu.paidPaise)
+                FROM purchases pu
+                WHERE pu.supplierId = p.id AND pu.isDeleted = 0
+            ), 0) -
+            COALESCE((
+                SELECT SUM(pay.amountPaise)
+                FROM payments pay
+                WHERE pay.partyId = p.id
+                    AND pay.direction = 'PAID'
+                    AND pay.isDeleted = 0
+            ), 0) > 0
+        ORDER BY p.name COLLATE NOCASE
+        """
+    )
+    suspend fun suppliersWithOutstandingPayables(): List<ExportOutstandingPartyRow>
+
     @Transaction
     @Query(
         """
         SELECT s.id, date(s.date * 86400, 'unixepoch') AS date,
             p.id AS partyId, p.name AS partyName, p.segment AS segment,
             pr.name AS product, s.qtyBags, s.ratePerBagPaise, s.totalPaise,
-            s.paidPaise, s.paymentMode, s.notes, s.isDeleted, s.editHistoryNote
+            s.paidPaise, s.paymentMode, s.notes, s.isDeleted, s.editHistoryNote,
+            s.discountPaise,
+            date(s.discountDate * 86400, 'unixepoch') AS discountDate
         FROM sales s
         JOIN parties p ON p.id = s.partyId
         JOIN products pr ON pr.id = s.productId
@@ -174,7 +276,7 @@ interface ExportDao {
     @Transaction
     @Query(
         """
-        SELECT id, name, phone, type, segment, creditLimitPaise, isTrusted,
+        SELECT id, name, phone, address, email, type, segment, creditLimitPaise, isTrusted,
             openingBalancePaise, date(createdAt * 86400, 'unixepoch') AS createdAt
         FROM parties
         ORDER BY id
@@ -205,12 +307,14 @@ interface ExportDao {
         fully_paid AS (
             SELECT s.id AS saleId, s.date AS saleDate,
                 CASE
-                    WHEN s.paidPaise >= s.totalPaise THEN s.date
+                    WHEN s.paidPaise + s.discountPaise >= s.totalPaise
+                        THEN COALESCE(s.discountDate, s.date)
                     ELSE (
-                        SELECT MIN(r.date)
+                        SELECT MAX(COALESCE(s.discountDate, s.date), MIN(r.date))
                         FROM running_allocations r
                         WHERE r.saleId = s.id
-                            AND s.paidPaise + r.allocatedToDatePaise >= s.totalPaise
+                            AND s.paidPaise + r.allocatedToDatePaise >=
+                                s.totalPaise - s.discountPaise
                     )
                 END AS fullPaymentDate
             FROM sales s
@@ -239,12 +343,16 @@ interface ExportDao {
             ) AS eventType,
             p.id AS partyId, p.segment AS segment, pr.name AS product,
             s.qtyBags, s.ratePerBagPaise AS ratePaise, s.totalPaise, s.paidPaise,
-            s.totalPaise - s.paidPaise AS creditGivenPaise,
+            s.totalPaise - s.paidPaise - s.discountPaise AS creditGivenPaise,
             CASE WHEN fully_paid.fullPaymentDate IS NULL THEN NULL
                 ELSE fully_paid.fullPaymentDate - s.date END AS daysToFullPayment,
             MAX(0, p.openingBalancePaise +
                 COALESCE((
-                    SELECT SUM(prior.totalPaise - prior.paidPaise)
+                    SELECT SUM(
+                        prior.totalPaise - prior.paidPaise -
+                        CASE WHEN prior.discountDate < s.date
+                            THEN prior.discountPaise ELSE 0 END
+                    )
                     FROM sales prior
                     WHERE prior.partyId = p.id AND prior.isDeleted = 0
                         AND (prior.date < s.date OR (prior.date = s.date AND prior.id < s.id))

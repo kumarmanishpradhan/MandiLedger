@@ -13,8 +13,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.example.mandiledger.R
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -31,6 +35,7 @@ import com.example.mandiledger.events.PartyLedgerScreen
 import com.example.mandiledger.export.ExportScreen
 import com.example.mandiledger.expenses.ExpensesScreen
 import com.example.mandiledger.purchases.PurchasesScreen
+import com.example.mandiledger.purchases.PurchaseHistoryScreen
 import com.example.mandiledger.reports.ReportsScreen
 import com.example.mandiledger.sales.SalesScreen
 import com.example.mandiledger.sales.SalesHistoryScreen
@@ -55,6 +60,21 @@ fun MandiLedgerApp() {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val selectedBottomIndex = bottomDestinations.indexOfFirst { destination ->
+        currentDestination?.hierarchy?.any { it.route == destination.route } == true ||
+            (destination.route == AppRoute.Ledger &&
+                currentDestination?.route?.startsWith("${AppRoute.Ledger}/") == true) ||
+            (destination.route == AppRoute.Sales &&
+                currentDestination?.route?.startsWith("${AppRoute.Sales}/") == true)
+    }
+    val density = LocalDensity.current
+    val navigateToBottomDestination: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(navController.graph.startDestinationId) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     Scaffold(
         bottomBar = {
@@ -70,13 +90,7 @@ fun MandiLedgerApp() {
                     NavigationBarItem(
                         selected = selected,
                         onClick = {
-                            navController.navigate(destination.route) {
-                                popUpTo(navController.graph.startDestinationId) {
-                                    saveState = true
-                                }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
+                            navigateToBottomDestination(destination.route)
                         },
                         icon = {
                             Icon(
@@ -93,7 +107,32 @@ fun MandiLedgerApp() {
         NavHost(
             navController = navController,
             startDestination = AppRoute.Home,
-            modifier = Modifier.padding(contentPadding)
+            modifier = Modifier
+                .padding(contentPadding)
+                .pointerInput(selectedBottomIndex) {
+                    if (selectedBottomIndex >= 0) {
+                        var horizontalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { horizontalDrag = 0f },
+                            onHorizontalDrag = { change, amount ->
+                                horizontalDrag += amount
+                                change.consume()
+                            },
+                            onDragEnd = {
+                                val nextIndex = when {
+                                    horizontalDrag > with(density) { 80.dp.toPx() } ->
+                                        selectedBottomIndex + 1
+                                    horizontalDrag < -with(density) { 80.dp.toPx() } ->
+                                        selectedBottomIndex - 1
+                                    else -> selectedBottomIndex
+                                }
+                                bottomDestinations.getOrNull(nextIndex)?.let {
+                                    navigateToBottomDestination(it.route)
+                                }
+                            }
+                        )
+                    }
+                }
         ) {
             composable(AppRoute.Home) {
                 HomeScreen(
@@ -105,9 +144,16 @@ fun MandiLedgerApp() {
             composable(AppRoute.Sales) {
                 SalesScreen(onHistoryClick = { navController.navigate(AppRoute.SalesHistory) })
             }
-            composable(AppRoute.SalesHistory) { SalesHistoryScreen() }
+            composable(AppRoute.SalesHistory) {
+                SalesHistoryScreen(onBack = { navController.navigateUp() })
+            }
             composable(AppRoute.Events) { EventsScreen() }
-            composable(AppRoute.Purchases) { PurchasesScreen() }
+            composable(AppRoute.Purchases) {
+                PurchasesScreen(onHistoryClick = { navController.navigate(AppRoute.PurchaseHistory) })
+            }
+            composable(AppRoute.PurchaseHistory) {
+                PurchaseHistoryScreen(onBack = { navController.navigateUp() })
+            }
             composable(AppRoute.Expenses) { ExpensesScreen() }
             composable(AppRoute.Ledger) {
                 LedgerScreen(

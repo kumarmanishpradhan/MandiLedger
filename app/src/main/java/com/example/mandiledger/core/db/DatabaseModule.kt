@@ -25,7 +25,15 @@ object DatabaseModule {
                 MandiLedgerDatabase.MIGRATION_2_3,
                 MandiLedgerDatabase.MIGRATION_3_4,
                 MandiLedgerDatabase.MIGRATION_4_5,
-                MandiLedgerDatabase.MIGRATION_5_6
+                MandiLedgerDatabase.MIGRATION_5_6,
+                MandiLedgerDatabase.MIGRATION_6_7,
+                MandiLedgerDatabase.MIGRATION_7_8,
+                MandiLedgerDatabase.MIGRATION_8_9,
+                MandiLedgerDatabase.MIGRATION_9_10,
+                MandiLedgerDatabase.MIGRATION_10_11,
+                MandiLedgerDatabase.MIGRATION_11_12,
+                MandiLedgerDatabase.MIGRATION_12_13,
+                MandiLedgerDatabase.MIGRATION_13_14
             )
             .build()
 
@@ -34,6 +42,9 @@ object DatabaseModule {
 
     @Provides
     fun provideProductDao(database: MandiLedgerDatabase): ProductDao = database.productDao()
+
+    @Provides
+    fun provideStockDao(database: MandiLedgerDatabase): StockDao = database.stockDao()
 
     @Provides
     fun provideSaleDao(database: MandiLedgerDatabase): SaleDao = database.saleDao()

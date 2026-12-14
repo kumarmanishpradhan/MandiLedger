@@ -13,7 +13,10 @@ data class PartyEntity(
     val creditLimitPaise: Long,
     val isTrusted: Boolean,
     val openingBalancePaise: Long = 0,
-    val createdAt: Int
+    val createdAt: Int,
+    val address: String? = null,
+    val email: String? = null,
+    val photoUri: String? = null
 )
 
 enum class PartyType {

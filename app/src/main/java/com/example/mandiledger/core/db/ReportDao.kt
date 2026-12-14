@@ -217,7 +217,7 @@ interface ReportDao {
         SELECT
             COALESCE(SUM(CASE WHEN parties.type = 'CUSTOMER' THEN
                 MAX(0, parties.openingBalancePaise +
-                    COALESCE((SELECT SUM(s.totalPaise - s.paidPaise)
+                    COALESCE((SELECT SUM(s.totalPaise - s.paidPaise - s.discountPaise)
                         FROM sales s
                         WHERE s.partyId = parties.id AND s.isDeleted = 0), 0) -
                     COALESCE((SELECT SUM(pay.amountPaise)

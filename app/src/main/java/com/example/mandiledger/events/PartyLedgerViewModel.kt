@@ -48,6 +48,10 @@ data class PartyLedgerUiState(
     val party: PartyEntity? = null,
     val entries: List<PartyLedgerEntry> = emptyList(),
     val balancePaise: Long = 0,
+    val startEpochDay: Int? = null,
+    val endEpochDay: Int? = null,
+    val isSavingProfile: Boolean = false,
+    val profileError: String? = null,
     val isLoading: Boolean = true,
     val isSavingPayment: Boolean = false,
     val paymentError: String? = null,
@@ -57,7 +61,7 @@ data class PartyLedgerUiState(
 @HiltViewModel
 class PartyLedgerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
-    partyDao: PartyDao,
+    private val partyDao: PartyDao,
     private val saleDao: SaleDao,
     purchaseDao: PurchaseDao,
     private val paymentDao: PaymentDao,
@@ -66,6 +70,7 @@ class PartyLedgerViewModel @Inject constructor(
     private val partyId: Long = checkNotNull(savedStateHandle.get<Long>("partyId"))
     private val _uiState = MutableStateFlow(PartyLedgerUiState())
     val uiState: StateFlow<PartyLedgerUiState> = _uiState.asStateFlow()
+    private val dateRange = MutableStateFlow<Pair<Int, Int>?>(null)
 
     init {
         viewModelScope.launch {
@@ -74,16 +79,21 @@ class PartyLedgerViewModel @Inject constructor(
                     partyDao.observeAll(),
                     saleDao.observeForParty(partyId),
                     purchaseDao.observeForSupplier(partyId),
-                    paymentDao.observeForParty(partyId)
-                ) { parties, sales, purchases, payments ->
+                    paymentDao.observeForParty(partyId),
+                    dateRange
+                ) { parties, sales, purchases, payments, range ->
                     val party = parties.firstOrNull { it.id == partyId }
-                    party to buildEntries(party, sales, purchases, payments)
-                }.collect { (party, ledger) ->
+                    val (entries, balance) = buildEntries(party, sales, purchases, payments)
+                    val filteredEntries = if (range == null) entries else {
+                        entries.filter { it.date in range.first..range.second }
+                    }
+                    Triple(party, filteredEntries, balance)
+                }.collect { (party, entries, balance) ->
                     _uiState.update {
                         it.copy(
                             party = party,
-                            entries = ledger.first,
-                            balancePaise = ledger.second,
+                            entries = entries,
+                            balancePaise = balance,
                             isLoading = false
                         )
                     }
@@ -94,6 +104,61 @@ class PartyLedgerViewModel @Inject constructor(
                 Log.e(TAG, "Failed to load party ledger", exception)
                 _uiState.update {
                     it.copy(isLoading = false, paymentError = "Could not load this ledger.")
+                }
+            }
+
+        }
+    }
+
+    fun setCustomDateRange(startEpochDay: Int, endEpochDay: Int) {
+        val start = minOf(startEpochDay, endEpochDay)
+        val end = maxOf(startEpochDay, endEpochDay)
+        _uiState.update { it.copy(startEpochDay = start, endEpochDay = end) }
+        dateRange.value = start to end
+    }
+
+    fun clearDateRange() {
+        _uiState.update { it.copy(startEpochDay = null, endEpochDay = null) }
+        dateRange.value = null
+    }
+
+    fun updateProfile(address: String, phone: String, email: String) {
+        val party = _uiState.value.party ?: return
+        if (_uiState.value.isSavingProfile) return
+        _uiState.update { it.copy(isSavingProfile = true, profileError = null) }
+        viewModelScope.launch {
+            try {
+                partyDao.update(
+                    party.copy(
+                        address = address.trim().ifEmpty { null },
+                        phone = phone.trim().ifEmpty { null },
+                        email = email.trim().ifEmpty { null }
+                    )
+                )
+                _uiState.update { it.copy(isSavingProfile = false, profileError = null) }
+            } catch (exception: SQLiteException) {
+                Log.e(TAG, "Failed to update party profile", exception)
+                _uiState.update {
+                    it.copy(
+                        isSavingProfile = false,
+                        profileError = exception.message ?: "Could not update this profile."
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateProfilePhoto(photoUri: String?) {
+        val party = _uiState.value.party ?: return
+        viewModelScope.launch {
+            try {
+                partyDao.update(party.copy(photoUri = photoUri))
+            } catch (exception: SQLiteException) {
+                Log.e(TAG, "Failed to update party photo", exception)
+                _uiState.update {
+                    it.copy(
+                        profileError = exception.message ?: "Could not update this profile photo."
+                    )
                 }
             }
         }
@@ -200,6 +265,22 @@ class PartyLedgerViewModel @Inject constructor(
                             editHistoryNote = sale.editHistoryNote
                         )
                     )
+                    if (sale.discountPaise > 0) {
+                        add(
+                            DatedLedgerEntry(
+                                date = sale.discountDate ?: sale.date,
+                                sortOrder = 1,
+                                id = sale.id,
+                                isPayment = false,
+                                canEditNotes = false,
+                                title = context.getString(R.string.less_discount),
+                                debitPaise = 0,
+                                creditPaise = sale.discountPaise,
+                                notes = null,
+                                editHistoryNote = null
+                            )
+                        )
+                    }
                 }
             } else {
                 purchases.forEach { purchase ->
@@ -255,7 +336,7 @@ class PartyLedgerViewModel @Inject constructor(
 
     private fun PaymentEntity.toDatedEntry(isCustomer: Boolean) = DatedLedgerEntry(
         date = date,
-        sortOrder = 1,
+        sortOrder = 2,
         id = id,
         isPayment = true,
         canEditNotes = true,

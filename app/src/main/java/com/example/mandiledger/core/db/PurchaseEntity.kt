@@ -33,6 +33,7 @@ data class PurchaseEntity(
     val supplierId: Long,
     val productId: Long,
     val qtyBags: Int,
+    val totalWeightGrams: Long = 0,
     val ratePerBagPaise: Long,
     val totalPaise: Long,
     val paidPaise: Long,

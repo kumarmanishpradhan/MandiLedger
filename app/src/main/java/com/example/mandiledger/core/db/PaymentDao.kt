@@ -8,6 +8,23 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class ReceivedPaymentListItem(
+    val id: Long,
+    val date: Int,
+    val partyId: Long,
+    val partyName: String,
+    val amountPaise: Long,
+    val mode: PaymentMode,
+    val notes: String?,
+    val editHistoryNote: String?
+)
+
+data class SaleDueForSettlement(
+    val partyId: Long,
+    val discountPaise: Long,
+    val remainingPaise: Long
+)
+
 @Dao
 interface PaymentDao {
     @Query("SELECT * FROM payments WHERE isDeleted = 0 ORDER BY date DESC, id DESC")
@@ -17,6 +34,18 @@ interface PaymentDao {
         "SELECT * FROM payments WHERE partyId = :partyId AND isDeleted = 0 ORDER BY date, id"
     )
     fun observeForParty(partyId: Long): Flow<List<PaymentEntity>>
+
+    @Query(
+        """
+        SELECT pay.id, pay.date, pay.partyId, parties.name AS partyName,
+            pay.amountPaise, pay.mode, pay.notes, pay.editHistoryNote
+        FROM payments pay
+        JOIN parties ON parties.id = pay.partyId
+        WHERE pay.isDeleted = 0 AND pay.direction = 'RECEIVED'
+        ORDER BY pay.date DESC, pay.id DESC
+        """
+    )
+    fun observeReceivedPaymentList(): Flow<List<ReceivedPaymentListItem>>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(payment: PaymentEntity): Long
@@ -78,7 +107,7 @@ interface PaymentDao {
         """
         SELECT
             s.id AS invoiceId,
-            s.totalPaise - s.paidPaise - COALESCE((
+            s.totalPaise - s.paidPaise - s.discountPaise - COALESCE((
                 SELECT SUM(a.amountPaise)
                 FROM payment_allocations a
                 JOIN payments pay ON pay.id = a.paymentId
@@ -87,7 +116,7 @@ interface PaymentDao {
         FROM sales s
         WHERE s.partyId = :partyId
             AND s.isDeleted = 0
-            AND s.totalPaise - s.paidPaise - COALESCE((
+            AND s.totalPaise - s.paidPaise - s.discountPaise - COALESCE((
                 SELECT SUM(a.amountPaise)
                 FROM payment_allocations a
                 JOIN payments pay ON pay.id = a.paymentId
@@ -129,7 +158,7 @@ interface PaymentDao {
             CASE :direction
                 WHEN 'RECEIVED' THEN
                     COALESCE((
-                        SELECT SUM(s.totalPaise - s.paidPaise)
+                        SELECT SUM(s.totalPaise - s.paidPaise - s.discountPaise)
                         FROM sales s
                         WHERE s.partyId = p.id AND s.isDeleted = 0
                     ), 0) - COALESCE((
@@ -158,6 +187,99 @@ interface PaymentDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAllocations(allocations: List<PaymentAllocationEntity>)
+
+    @Query(
+        """
+        SELECT partyId, discountPaise,
+            MAX(0, totalPaise - paidPaise - discountPaise - COALESCE((
+                SELECT SUM(a.amountPaise)
+                FROM payment_allocations a
+                JOIN payments pay ON pay.id = a.paymentId
+                WHERE a.saleId = sales.id AND pay.isDeleted = 0
+            ), 0)) AS remainingPaise
+        FROM sales
+        WHERE id = :saleId AND isDeleted = 0
+        """
+    )
+    suspend fun saleDueForSettlement(saleId: Long): SaleDueForSettlement?
+
+    @Query(
+        """
+        UPDATE sales
+        SET discountPaise = :discountPaise,
+            discountDate = :date,
+            editHistoryNote = :editHistoryNote
+        WHERE id = :saleId AND isDeleted = 0
+        """
+    )
+    suspend fun updateSaleSettlement(
+        saleId: Long,
+        discountPaise: Long,
+        date: Int,
+        editHistoryNote: String
+    ): Int
+
+    @Transaction
+    suspend fun settleSale(
+        saleId: Long,
+        paymentPaise: Long,
+        mode: PaymentMode,
+        date: Int,
+        changedAt: String
+    ) {
+        require(paymentPaise >= 0) { "Payment amount cannot be negative." }
+        require(mode != PaymentMode.CREDIT) { "Choose cash or UPI for a received payment." }
+        val sale = saleDueForSettlement(saleId)
+            ?: throw IllegalArgumentException("Sale does not exist.")
+        require(sale.remainingPaise > 0) { "This sale is already settled." }
+        require(paymentPaise <= sale.remainingPaise) {
+            "Payment cannot exceed the remaining due."
+        }
+
+        if (paymentPaise > 0) {
+            val paymentId = insert(
+                PaymentEntity(
+                    date = date,
+                    partyId = sale.partyId,
+                    amountPaise = paymentPaise,
+                    direction = PaymentDirection.RECEIVED,
+                    mode = mode,
+                    notes = "Payment for sale #$saleId"
+                )
+            )
+            insertAllocations(
+                listOf(
+                    PaymentAllocationEntity(
+                        paymentId = paymentId,
+                        saleId = saleId,
+                        purchaseId = null,
+                        amountPaise = paymentPaise
+                    )
+                )
+            )
+        }
+
+        val discount = sale.remainingPaise - paymentPaise
+        if (discount > 0) {
+            val history = appendEditHistory(
+                saleHistoryForSettlement(saleId),
+                "$changedAt: Less/discount of $discount paise applied while settling sale"
+            )
+            check(
+                updateSaleSettlement(
+                    saleId,
+                    Math.addExact(sale.discountPaise, discount),
+                    date,
+                    history
+                ) == 1
+            ) {
+                "Sale could not be settled."
+            }
+        }
+    }
+
+    @Query("SELECT editHistoryNote FROM sales WHERE id = :saleId")
+    suspend fun saleHistoryForSettlement(saleId: Long): String?
 
     @Transaction
     suspend fun recordPaymentFifo(payment: PaymentEntity): Long {

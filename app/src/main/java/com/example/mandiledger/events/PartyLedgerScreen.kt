@@ -1,6 +1,11 @@
 package com.example.mandiledger.events
 
+import android.content.Intent
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,6 +27,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +41,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -50,9 +62,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.mandiledger.core.db.PartyType
 import com.example.mandiledger.core.db.PaymentMode
+import com.example.mandiledger.core.ui.PartyAvatar
 import java.time.LocalDate
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PartyLedgerScreen(
     onBack: () -> Unit,
@@ -63,6 +79,31 @@ fun PartyLedgerScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var editingProfile by remember { mutableStateOf(false) }
+    var profileAddress by remember { mutableStateOf("") }
+    var profilePhone by remember { mutableStateOf("") }
+    var profileEmail by remember { mutableStateOf("") }
+    var datePickerTarget by remember { mutableStateOf<PartyLedgerDateTarget?>(null) }
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                viewModel.updateProfilePhoto(uri.toString())
+            } catch (exception: SecurityException) {
+                Log.e(PARTY_LEDGER_SCREEN_TAG, "Could not retain party profile photo permission", exception)
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        exception.message ?: context.getString(R.string.profile_photo_failed)
+                    )
+                }
+            }
+        }
+    }
 
     LaunchedEffect(state.paymentSaved) {
         if (state.paymentSaved) {
@@ -125,18 +166,86 @@ fun PartyLedgerScreen(
                     .padding(padding)
                     .padding(horizontal = 16.dp)
             ) {
-                TextButton(onClick = onBack) {
-                    Text(stringResource(R.string.back_to_ledger))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onBack) {
+                        Text(stringResource(R.string.back_to_ledger))
+                    }
+                    TextButton(onClick = {
+                        profileAddress = state.party!!.address.orEmpty()
+                        profilePhone = state.party!!.phone.orEmpty()
+                        profileEmail = state.party!!.email.orEmpty()
+                        editingProfile = true
+                    }) {
+                        Icon(Icons.Filled.Edit, contentDescription = null)
+                        Text(stringResource(R.string.edit_profile))
+                    }
                 }
-                Text(state.party!!.name, style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    if (state.party!!.type == PartyType.CUSTOMER) {
-                        stringResource(R.string.customer_account)
-                    } else {
-                        stringResource(R.string.supplier_account)
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                ) {
+                    PartyAvatar(
+                        name = state.party!!.name,
+                        photoUri = state.party!!.photoUri,
+                        size = 72.dp,
+                        modifier = Modifier.clickable {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(state.party!!.name, style = MaterialTheme.typography.headlineMedium)
+                        Text(
+                            if (state.party!!.type == PartyType.CUSTOMER) {
+                                stringResource(R.string.customer_account)
+                            } else {
+                                stringResource(R.string.supplier_account)
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        ) {
+                            Text(stringResource(R.string.change_profile_photo))
+                        }
+                    }
+                }
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            state.party!!.address ?: stringResource(R.string.address_not_provided),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            state.party!!.phone ?: stringResource(R.string.phone_not_provided),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            state.party!!.email ?: stringResource(R.string.email_not_provided),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -173,6 +282,32 @@ fun PartyLedgerScreen(
                     Text(stringResource(R.string.activity), style = MaterialTheme.typography.titleLarge)
                     Text(stringResource(R.string.oldest_first), style = MaterialTheme.typography.labelLarge)
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { datePickerTarget = PartyLedgerDateTarget.START }) {
+                        Text(
+                            state.startEpochDay?.let {
+                                LocalDate.ofEpochDay(it.toLong()).toString()
+                            } ?: stringResource(R.string.start_date)
+                        )
+                    }
+                    Button(onClick = { datePickerTarget = PartyLedgerDateTarget.END }) {
+                        Text(
+                            state.endEpochDay?.let {
+                                LocalDate.ofEpochDay(it.toLong()).toString()
+                            } ?: stringResource(R.string.end_date)
+                        )
+                    }
+                    if (state.startEpochDay != null || state.endEpochDay != null) {
+                        TextButton(onClick = viewModel::clearDateRange) {
+                            Text(stringResource(R.string.clear))
+                        }
+                    }
+                }
+                Text(
+                    stringResource(R.string.profile_history_date_filter_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (state.entries.isEmpty()) {
                     Text(
                         stringResource(R.string.no_transactions_recorded),
@@ -234,6 +369,105 @@ fun PartyLedgerScreen(
         }
     }
 
+    if (editingProfile && state.party != null) {
+        AlertDialog(
+            onDismissRequest = { editingProfile = false },
+            title = { Text(stringResource(R.string.edit_profile)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .height(360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(state.party!!.name, style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = profileAddress,
+                        onValueChange = { profileAddress = it },
+                        label = { Text(stringResource(R.string.address_optional)) }
+                    )
+                    OutlinedTextField(
+                        value = profilePhone,
+                        onValueChange = { profilePhone = it },
+                        label = { Text(stringResource(R.string.phone_optional)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+                    )
+                    OutlinedTextField(
+                        value = profileEmail,
+                        onValueChange = { profileEmail = it },
+                        label = { Text(stringResource(R.string.email_optional)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                    )
+                    state.profileError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.updateProfile(profileAddress, profilePhone, profileEmail)
+                        editingProfile = false
+                    },
+                    enabled = !state.isSavingProfile
+                ) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingProfile = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    datePickerTarget?.let { target ->
+        key(target, state.startEpochDay, state.endEpochDay) {
+            val initialEpochDay = if (target == PartyLedgerDateTarget.START) {
+                state.startEpochDay
+            } else {
+                state.endEpochDay
+            }
+            val pickerState = androidx.compose.material3.rememberDatePickerState(
+                initialSelectedDateMillis = initialEpochDay?.toUtcMillis()
+            )
+            DatePickerDialog(
+                onDismissRequest = { datePickerTarget = null },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val selected = pickerState.selectedDateMillis
+                            ?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
+                            ?.toEpochDay()?.toInt()
+                        if (selected != null) {
+                            val start = if (target == PartyLedgerDateTarget.START) {
+                                selected
+                            } else {
+                                state.startEpochDay ?: selected
+                            }
+                            val end = if (target == PartyLedgerDateTarget.END) {
+                                selected
+                            } else {
+                                state.endEpochDay ?: selected
+                            }
+                            viewModel.setCustomDateRange(start, end)
+                        }
+                        datePickerTarget = null
+                    }) {
+                        Text(stringResource(R.string.apply))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { datePickerTarget = null }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            ) {
+                DatePicker(state = pickerState)
+            }
+        }
+    }
+
     if (paymentSheetVisible && state.party != null) {
         ReceivePaymentSheet(
             isCustomer = state.party!!.type == PartyType.CUSTOMER,
@@ -248,6 +482,11 @@ fun PartyLedgerScreen(
         )
     }
 }
+
+private enum class PartyLedgerDateTarget { START, END }
+
+private fun Int.toUtcMillis(): Long =
+    LocalDate.ofEpochDay(toLong()).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
 private const val PARTY_LEDGER_SCREEN_TAG = "PartyLedgerScreen"
 

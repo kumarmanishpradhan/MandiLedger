@@ -17,6 +17,8 @@ import com.example.mandiledger.core.ui.asMoneyInput
 import com.example.mandiledger.core.ui.parseRupeesToPaise
 import com.example.mandiledger.core.ui.paiseAsInput
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -33,6 +35,8 @@ data class PurchaseEntryUiState(
     val selectedProductId: Long? = null,
     val supplierSearch: String = "",
     val quantityBags: String = "",
+    val bagWeightsKg: List<String> = emptyList(),
+    val usesPerKgPricing: Boolean = false,
     val ratePerBagRupees: String = "",
     val paidRupees: String = "",
     val paidWasEdited: Boolean = false,
@@ -41,6 +45,7 @@ data class PurchaseEntryUiState(
     val saved: Boolean = false,
     val supplierError: String? = null,
     val productError: String? = null,
+    val newProductError: String? = null,
     val quantityError: String? = null,
     val rateError: String? = null,
     val paidError: String? = null,
@@ -58,7 +63,15 @@ data class PurchaseEntryUiState(
             val rate = parseRupeesToPaise(ratePerBagRupees) ?: return null
             if (quantity <= 0) return null
             return try {
-                Math.multiplyExact(quantity.toLong(), rate)
+                if (usesPerKgPricing) {
+                    val weightGrams = totalWeightGrams ?: return null
+                    BigDecimal.valueOf(rate)
+                        .multiply(BigDecimal.valueOf(weightGrams))
+                        .divide(BigDecimal.valueOf(1_000), 0, RoundingMode.HALF_UP)
+                        .longValueExact()
+                } else {
+                    Math.multiplyExact(quantity.toLong(), rate)
+                }
             } catch (_: ArithmeticException) {
                 null
             }
@@ -66,6 +79,27 @@ data class PurchaseEntryUiState(
 
     val paidPaise: Long?
         get() = parseRupeesToPaise(paidRupees)
+
+    val bagWeightsGrams: List<Long>?
+        get() = bagWeightsKg.map { weight ->
+            try {
+                BigDecimal(weight).movePointRight(3)
+                    .setScale(0, RoundingMode.UNNECESSARY)
+                    .longValueExact()
+                    .takeIf { it > 0 } ?: return null
+            } catch (_: ArithmeticException) {
+                return null
+            } catch (_: NumberFormatException) {
+                return null
+            }
+        }.takeIf { it.isNotEmpty() && it.size == quantityBags.toIntOrNull() }
+
+    val totalWeightGrams: Long?
+        get() = try {
+            bagWeightsGrams?.fold(0L) { total, weight -> Math.addExact(total, weight) }
+        } catch (_: ArithmeticException) {
+            null
+        }
 }
 
 @HiltViewModel
@@ -82,7 +116,15 @@ class PurchaseEntryViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 ProductName.entries.forEach { name ->
-                    productDao.insert(ProductEntity(name = name, bagWeightKg = 50))
+                    if (productDao.countBaseForName(name) == 0) {
+                        productDao.insert(
+                            ProductEntity(
+                                name = name,
+                                bagWeightKg = if (name == ProductName.POTATO) 50 else 0,
+                                defaultSoldInKg = name != ProductName.POTATO
+                            )
+                        )
+                    }
                 }
             } catch (exception: SQLiteException) {
                 Log.e(TAG, "Failed to initialize purchase products", exception)
@@ -95,7 +137,7 @@ class PurchaseEntryViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            productDao.observeAll().collect { products ->
+            productDao.observeActive().collect { products ->
                 _uiState.update {
                     it.copy(
                         products = products,
@@ -117,13 +159,52 @@ class PurchaseEntryViewModel @Inject constructor(
     }
 
     fun selectProduct(id: Long) {
-        _uiState.update { it.copy(selectedProductId = id, productError = null) }
+        _uiState.update {
+            val updated = it.copy(
+                selectedProductId = id,
+                bagWeightsKg = defaultBagWeights(
+                    it.quantityBags.toIntOrNull() ?: 0,
+                    it.products.firstOrNull { product -> product.id == id }
+                ),
+                productError = null
+            ).withPricingModeDetected(it.usesPerKgPricing)
+            updated.withPricingModeReset(it).syncDefaultPaid()
+        }
     }
 
     fun updateQuantity(value: String) {
         _uiState.update {
-            it.copy(quantityBags = value.filter(Char::isDigit), quantityError = null)
+            val digits = value.filter(Char::isDigit)
+            val requestedQuantity = digits.toIntOrNull()
+            val quantity = requestedQuantity?.coerceAtMost(MAX_BAGS_PER_PURCHASE) ?: 0
+            val updated = it.copy(
+                quantityBags = digits,
+                bagWeightsKg = defaultBagWeights(
+                    quantity,
+                    it.products.firstOrNull { product -> product.id == it.selectedProductId },
+                    it.bagWeightsKg
+                ),
+                quantityError = if (
+                    requestedQuantity != null && requestedQuantity > MAX_BAGS_PER_PURCHASE
+                ) "A purchase can contain up to $MAX_BAGS_PER_PURCHASE bags."
+                else null
+            ).withPricingModeDetected(it.usesPerKgPricing)
+            updated.withPricingModeReset(it)
                 .syncDefaultPaid()
+        }
+    }
+
+    fun updateBagWeight(index: Int, value: String) {
+        _uiState.update {
+            val updated = it.copy(
+                bagWeightsKg = it.bagWeightsKg.mapIndexed { currentIndex, existing ->
+                    if (index == currentIndex) {
+                        value.filter { char -> char.isDigit() || char == '.' }
+                    } else existing
+                },
+                quantityError = null
+            ).withPricingModeDetected(it.usesPerKgPricing)
+            updated.withPricingModeReset(it).syncDefaultPaid()
         }
     }
 
@@ -143,7 +224,39 @@ class PurchaseEntryViewModel @Inject constructor(
         _uiState.update { it.copy(notes = value) }
     }
 
-    fun addSupplier(name: String, phone: String) {
+    fun addProductVariant(name: String, productName: ProductName) {
+        val normalizedName = name.trim()
+        if (normalizedName.isEmpty()) {
+            _uiState.update { it.copy(newProductError = "Enter a product type name.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val product = ProductEntity(
+                    name = productName,
+                    bagWeightKg = if (productName == ProductName.POTATO) 50 else 0,
+                    variantName = normalizedName,
+                    defaultSoldInKg = productName != ProductName.POTATO
+                )
+                val id = productDao.insert(product)
+                if (id > 0) {
+                    selectProduct(id)
+                    _uiState.update { it.copy(newProductError = null) }
+                } else {
+                    _uiState.update {
+                        it.copy(newProductError = "This product type already exists.")
+                    }
+                }
+            } catch (exception: SQLiteException) {
+                Log.e(TAG, "Failed to add purchase product", exception)
+                _uiState.update {
+                    it.copy(newProductError = exception.message ?: "Could not add product.")
+                }
+            }
+        }
+    }
+
+    fun addSupplier(name: String, phone: String, address: String = "", email: String = "") {
         val normalizedName = name.trim()
         if (normalizedName.isEmpty()) {
             _uiState.update { it.copy(supplierError = "Enter a supplier name.") }
@@ -159,7 +272,9 @@ class PurchaseEntryViewModel @Inject constructor(
                         segment = PartySegment.B2B,
                         creditLimitPaise = 0,
                         isTrusted = false,
-                        createdAt = todayEpochDay
+                        createdAt = todayEpochDay,
+                        address = address.trim().ifEmpty { null },
+                        email = email.trim().ifEmpty { null }
                     )
                 )
                 selectSupplier(id)
@@ -178,6 +293,7 @@ class PurchaseEntryViewModel @Inject constructor(
         val quantity = state.quantityBags.toIntOrNull()
         val rate = parseRupeesToPaise(state.ratePerBagRupees)
         val total = state.totalPaise
+        val totalWeightGrams = state.totalWeightGrams
         val paid = state.paidPaise
         val supplierId = state.selectedSupplierId
         val productId = state.selectedProductId
@@ -192,7 +308,7 @@ class PurchaseEntryViewModel @Inject constructor(
             total != null && paid > total -> "Paid amount cannot exceed the total."
             else -> null
         }
-        if (supplierId == null || productId == null || total == null ||
+        if (supplierId == null || productId == null || total == null || totalWeightGrams == null ||
             quantityError != null || rateError != null || paidError != null
         ) {
             _uiState.update {
@@ -202,9 +318,11 @@ class PurchaseEntryViewModel @Inject constructor(
                     quantityError = quantityError,
                     rateError = rateError,
                     paidError = paidError,
-                    saveError = if (
-                        total == null && quantityError == null && rateError == null
-                    ) "The total is too large to calculate." else null
+                    saveError = if (totalWeightGrams == null && quantityError == null) {
+                        "Enter a valid total weight in kilograms."
+                    } else if (total == null && quantityError == null && rateError == null) {
+                        "The total is too large to calculate."
+                    } else null
                 )
             }
             return
@@ -212,22 +330,29 @@ class PurchaseEntryViewModel @Inject constructor(
         val validQuantity = checkNotNull(quantity)
         val validRate = checkNotNull(rate)
         val validTotal = checkNotNull(total)
+        val validTotalWeightGrams = checkNotNull(totalWeightGrams)
         val validPaid = checkNotNull(paid)
         _uiState.update { it.copy(isSaving = true, saveError = null) }
 
         viewModelScope.launch {
             try {
-                purchaseDao.insertPurchase(
+                purchaseDao.insertPurchaseWithBagWeights(
                     PurchaseEntity(
                         date = todayEpochDay,
                         supplierId = supplierId,
                         productId = productId,
                         qtyBags = validQuantity,
-                        ratePerBagPaise = validRate,
+                        totalWeightGrams = validTotalWeightGrams,
+                        ratePerBagPaise = if (state.usesPerKgPricing) {
+                            validTotal / validQuantity
+                        } else {
+                            validRate
+                        },
                         totalPaise = validTotal,
                         paidPaise = validPaid,
                         notes = state.notes.trim().ifEmpty { null }
-                    )
+                    ),
+                    checkNotNull(state.bagWeightsGrams)
                 )
                 _uiState.update {
                     PurchaseEntryUiState(
@@ -256,7 +381,42 @@ class PurchaseEntryViewModel @Inject constructor(
     private fun PurchaseEntryUiState.syncDefaultPaid() =
         if (paidWasEdited) this else copy(paidRupees = totalPaise?.let(::paiseAsInput).orEmpty())
 
+    private fun PurchaseEntryUiState.withPricingModeReset(
+        previous: PurchaseEntryUiState
+    ) = if (usesPerKgPricing == previous.usesPerKgPricing) {
+        this
+    } else {
+        copy(ratePerBagRupees = "", rateError = null, paidWasEdited = false)
+    }
+
+    private fun PurchaseEntryUiState.withPricingModeDetected(fallback: Boolean): PurchaseEntryUiState {
+        val weights = bagWeightsGrams
+        val perKgPricing = when {
+            quantityBags.toIntOrNull() == 0 -> false
+            weights == null -> fallback
+            else -> weights.distinct().size > 1
+        }
+        return copy(usesPerKgPricing = perKgPricing)
+    }
+
+    private fun defaultBagWeights(
+        quantity: Int,
+        product: ProductEntity?,
+        existing: List<String> = emptyList()
+    ): List<String> {
+        val defaultKg = product?.bagWeightKg?.takeIf { it > 0 }
+            ?: when (product?.name) {
+                ProductName.POTATO, ProductName.ONION -> 50
+                ProductName.GINGER, ProductName.GARLIC -> 30
+                null -> 50
+            }
+        return List(quantity.coerceIn(0, MAX_BAGS_PER_PURCHASE)) { index ->
+            existing.getOrNull(index)?.takeIf(String::isNotBlank) ?: defaultKg.toString()
+        }
+    }
+
     private companion object {
+        const val MAX_BAGS_PER_PURCHASE = 500
         const val TAG = "PurchaseEntryViewModel"
     }
 }

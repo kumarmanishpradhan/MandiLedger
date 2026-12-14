@@ -53,7 +53,7 @@ interface LedgerTotalsDao {
                     AND mode = 'CASH' AND isDeleted = 0
             ), 0) AS cashReceivedPaise,
             COALESCE((
-                SELECT SUM(totalPaise - paidPaise) FROM sales
+                SELECT SUM(totalPaise - paidPaise - discountPaise) FROM sales
                 WHERE date = :epochDay AND isDeleted = 0
             ), 0) AS creditGivenPaise,
             COALESCE((

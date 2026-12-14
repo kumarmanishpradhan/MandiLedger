@@ -6,6 +6,8 @@ import com.example.mandiledger.core.db.DailyShopSummary
 import com.example.mandiledger.core.db.EventDao
 import com.example.mandiledger.core.db.EventEntity
 import com.example.mandiledger.core.db.LedgerTotalsDao
+import com.example.mandiledger.core.db.ProductStock
+import com.example.mandiledger.core.db.StockDao
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
 import javax.inject.Inject
@@ -25,6 +27,7 @@ data class HomeUiState(
     val selectedEpochDay: Int = LocalDate.now().toEpochDay().toInt(),
     val summary: DailyShopSummary = DailyShopSummary.Empty,
     val events: List<EventEntity> = emptyList(),
+    val stock: List<ProductStock> = emptyList(),
     val isLoading: Boolean = true,
     val error: String? = null
 )
@@ -33,13 +36,27 @@ data class HomeUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel @Inject constructor(
     ledgerTotalsDao: LedgerTotalsDao,
-    eventDao: EventDao
+    eventDao: EventDao,
+    stockDao: StockDao
 ) : ViewModel() {
     private val selectedEpochDay = MutableStateFlow(LocalDate.now().toEpochDay().toInt())
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            stockDao.observeAll()
+                .catch { exception ->
+                    if (exception is CancellationException) throw exception
+                    Log.e(TAG, "Failed to load stock for Home", exception)
+                    _uiState.update { it.copy(error = exception.message ?: "Could not load stock.") }
+                }
+                .collect { stock ->
+                    _uiState.update { it.copy(stock = stock.filter { item ->
+                        item.availableWeightGrams > 0
+                    }) }
+                }
+        }
         viewModelScope.launch {
             selectedEpochDay.flatMapLatest { epochDay ->
                 ledgerTotalsDao.observeDailySummary(epochDay).map { epochDay to it }

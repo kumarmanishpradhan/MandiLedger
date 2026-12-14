@@ -7,6 +7,7 @@ object AppRoute {
     const val Reports = "reports"
     const val Settings = "settings"
     const val Purchases = "purchases"
+    const val PurchaseHistory = "purchases/history"
     const val Expenses = "expenses"
     const val Events = "events"
     const val SalesHistory = "sales/history"

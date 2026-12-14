@@ -25,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -96,6 +97,106 @@ class LedgerDaoTest {
     }
 
     @Test
+    fun purchasesAndSalesUpdateStockUsingPurchaseAverageBagWeight() = runBlocking {
+        val supplierId = database.partyDao().insert(party("Supplier", PartyType.SUPPLIER))
+        val customerId = database.partyDao().insert(party("Customer", PartyType.CUSTOMER))
+        val productId = database.productDao().insert(
+            ProductEntity(
+                name = ProductName.ONION,
+                variantName = "Mixed onion",
+                bagWeightKg = 0,
+                defaultSoldInKg = true
+            )
+        )
+        database.purchaseDao().insertPurchaseWithBagWeights(
+            PurchaseEntity(
+                date = 1,
+                supplierId = supplierId,
+                productId = productId,
+                qtyBags = 3,
+                totalWeightGrams = 136_000,
+                ratePerBagPaise = 10_000,
+                totalPaise = 30_000,
+                paidPaise = 30_000,
+                notes = null
+            ),
+            bagWeightsGrams = listOf(45_000, 46_000, 45_000)
+        )
+
+        val initial = database.stockDao().observeAll().first().single { it.productId == productId }
+        assertEquals(136_000L, initial.availableWeightGrams)
+        assertEquals(3_000L, initial.availableBagEquivalentMilli)
+        assertEquals(listOf(45_000L, 46_000L, 45_000L), initial.recordedBagWeightsGrams)
+        assertEquals(1_102L, initial.bagEquivalentForKilograms(50))
+
+        database.saleDao().insertSaleLines(
+            listOf(
+                SaleEntity(
+                    date = 2,
+                    partyId = customerId,
+                    productId = productId,
+                    qtyBags = 1,
+                    ratePerBagPaise = 10_000,
+                    totalPaise = 10_000,
+                    paidPaise = 0,
+                    paymentMode = PaymentMode.CREDIT,
+                    notes = null
+                )
+            ),
+            paidPaise = 0
+        )
+        val bagSale = database.saleDao().observeAll().first().single()
+        assertEquals(45_333L, bagSale.stockWeightGrams)
+
+        database.saleDao().insertSaleLines(
+            listOf(
+                SaleEntity(
+                    date = 3,
+                    partyId = customerId,
+                    productId = productId,
+                    qtyBags = 0,
+                    qtyKg = 20,
+                    soldInKg = true,
+                    ratePerBagPaise = 1_000,
+                    totalPaise = 20_000,
+                    paidPaise = 0,
+                    paymentMode = PaymentMode.CREDIT,
+                    notes = null
+                )
+            ),
+            paidPaise = 0
+        )
+        val remaining = database.stockDao().observeAll().first()
+            .single { it.productId == productId }
+        assertEquals(70_667L, remaining.availableWeightGrams)
+
+        try {
+            database.saleDao().insertSaleLines(
+                listOf(
+                    SaleEntity(
+                        date = 4,
+                        partyId = customerId,
+                        productId = productId,
+                        qtyBags = 0,
+                        qtyKg = 71,
+                        soldInKg = true,
+                        ratePerBagPaise = 1_000,
+                        totalPaise = 71_000,
+                        paidPaise = 0,
+                        paymentMode = PaymentMode.CREDIT,
+                        notes = null
+                    )
+                ),
+                paidPaise = 0
+            )
+            throw AssertionError("Overselling stock should be rejected.")
+        } catch (expected: IllegalArgumentException) {
+            assertEquals("Sale quantity exceeds available stock.", expected.message)
+        }
+        assertEquals(2, database.saleDao().observeAll().first().size)
+    }
+
+    @Test
     fun oldestUnpaidSaleDateIgnoresPaidAndDeletedSales() = runBlocking {
         val partyId = database.partyDao().insert(party("Customer", PartyType.CUSTOMER))
         val productId = database.productDao().insert(
@@ -154,6 +255,78 @@ class LedgerDaoTest {
         assertTrue(
             database.paymentDao().paymentById(paymentId)?.editHistoryNote.orEmpty()
                 .contains("Restored from deleted items")
+        )
+    }
+
+    @Test
+    fun fifoPaymentAndSaleDiscountCanSettleSeveralInvoicesWithoutOverpayment() = runBlocking {
+        val partyId = database.partyDao().insert(party("Customer", PartyType.CUSTOMER))
+        val productId = database.productDao().insert(
+            ProductEntity(name = ProductName.POTATO, bagWeightKg = 50)
+        )
+        val firstSale = database.saleDao().insert(
+            sale(date = 10, partyId = partyId, productId = productId, total = 1_900, paid = 0)
+        )
+        val secondSale = database.saleDao().insert(
+            sale(date = 11, partyId = partyId, productId = productId, total = 500, paid = 0)
+        )
+        val finalSale = database.saleDao().insert(
+            sale(date = 12, partyId = partyId, productId = productId, total = 1_600, paid = 0)
+        )
+
+        database.paymentDao().recordPaymentFifo(
+            payment(partyId, amount = 3_900, direction = PaymentDirection.RECEIVED)
+        )
+        val beforeWriteOff = database.saleDao().observeSaleList().first()
+            .associateBy { it.id }
+        assertEquals(0L, beforeWriteOff.getValue(firstSale).remainingPaise)
+        assertEquals(0L, beforeWriteOff.getValue(secondSale).remainingPaise)
+        assertEquals(100L, beforeWriteOff.getValue(finalSale).remainingPaise)
+        assertEquals(
+            100L,
+            database.partyDao().observeOutstandingBalances().first()
+                .single { it.partyId == partyId }.outstandingPaise
+        )
+
+        database.saleDao().applyDiscount(finalSale, 100, 20_000, "2026-12-14")
+
+        assertEquals(
+            0L,
+            database.partyDao().observeOutstandingBalances().first()
+                .single { it.partyId == partyId }.outstandingPaise
+        )
+        val settledSales = database.saleDao().observeSaleList().first().associateBy { it.id }
+        assertEquals(100L, settledSales.getValue(finalSale).discountPaise)
+        assertEquals(0L, settledSales.getValue(finalSale).remainingPaise)
+    }
+
+    @Test
+    fun settlingSaleRecordsActualPaymentAndRemainingDiscountSeparately() = runBlocking {
+        val partyId = database.partyDao().insert(party("Customer", PartyType.CUSTOMER))
+        val productId = database.productDao().insert(
+            ProductEntity(name = ProductName.ONION, bagWeightKg = 40)
+        )
+        val saleId = database.saleDao().insert(
+            sale(date = 10, partyId = partyId, productId = productId, total = 2_000, paid = 0)
+        )
+
+        database.paymentDao().settleSale(
+            saleId = saleId,
+            paymentPaise = 1_500,
+            mode = PaymentMode.UPI,
+            date = 20,
+            changedAt = "2026-12-14"
+        )
+
+        val sale = database.saleDao().observeSaleList().first().single()
+        val payment = database.paymentDao().observeForParty(partyId).first().single()
+        assertEquals(1_500L, payment.amountPaise)
+        assertEquals(500L, sale.discountPaise)
+        assertEquals(0L, sale.remainingPaise)
+        assertEquals(
+            0L,
+            database.partyDao().observeOutstandingBalances().first()
+                .single { it.partyId == partyId }.outstandingPaise
         )
     }
 
@@ -239,9 +412,12 @@ class LedgerDaoTest {
                 notes = null
             )
         )
-        database.paymentDao().insert(payment(customerId, 300, PaymentDirection.RECEIVED))
         database.paymentDao().insert(
-            payment(customerId, 200, PaymentDirection.RECEIVED).copy(mode = PaymentMode.UPI)
+            payment(customerId, 300, PaymentDirection.RECEIVED).copy(date = 20)
+        )
+        database.paymentDao().insert(
+            payment(customerId, 200, PaymentDirection.RECEIVED)
+                .copy(date = 20, mode = PaymentMode.UPI)
         )
         database.expenseDao().insert(
             ExpenseEntity(
@@ -336,7 +512,15 @@ class LedgerDaoTest {
             MandiLedgerDatabase.MIGRATION_2_3,
             MandiLedgerDatabase.MIGRATION_3_4,
             MandiLedgerDatabase.MIGRATION_4_5,
-            MandiLedgerDatabase.MIGRATION_5_6
+            MandiLedgerDatabase.MIGRATION_5_6,
+            MandiLedgerDatabase.MIGRATION_6_7,
+            MandiLedgerDatabase.MIGRATION_7_8,
+            MandiLedgerDatabase.MIGRATION_8_9,
+            MandiLedgerDatabase.MIGRATION_9_10,
+            MandiLedgerDatabase.MIGRATION_10_11,
+            MandiLedgerDatabase.MIGRATION_11_12,
+            MandiLedgerDatabase.MIGRATION_12_13,
+            MandiLedgerDatabase.MIGRATION_13_14
         ).build()
 
         try {
@@ -348,6 +532,7 @@ class LedgerDaoTest {
             assertEquals(2_500L, migratedParty.openingBalancePaise)
             assertEquals(9_000, migratedParty.createdAt)
             assertEquals(PartyType.CUSTOMER, migratedParty.type)
+            assertNull(migratedParty.photoUri)
         } finally {
             migratedDatabase.close()
             context.deleteDatabase(databaseName)

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -42,9 +43,13 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.mandiledger.core.db.DailyShopSummary
+import com.example.mandiledger.core.db.ProductStock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import com.example.mandiledger.core.ui.formatQuantityMilli
+import com.example.mandiledger.core.ui.formatStockGrams
+import com.example.mandiledger.core.ui.StockDetailDialog
 
 @Composable
 fun HomeScreen(
@@ -55,6 +60,7 @@ fun HomeScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showDatePicker by remember { mutableStateOf(false) }
+    var selectedStock by remember { mutableStateOf<ProductStock?>(null) }
 
     Column(
         modifier = Modifier
@@ -81,6 +87,8 @@ fun HomeScreen(
             else -> SummaryContent(state.summary)
         }
 
+        StockDashboardCard(state.stock, onStockSelected = { selectedStock = it })
+
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(
                 onClick = onPurchasesClick,
@@ -92,12 +100,6 @@ fun HomeScreen(
                 Text(stringResource(R.string.add_purchase))
             }
             OutlinedButton(
-                onClick = onEventsClick,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(stringResource(R.string.manage_events))
-            }
-            OutlinedButton(
                 onClick = onExpensesClick,
                 modifier = Modifier
                     .weight(1f)
@@ -106,6 +108,13 @@ fun HomeScreen(
                 Icon(Icons.Filled.Receipt, contentDescription = null)
                 Text(stringResource(R.string.add_expense))
             }
+        }
+
+        OutlinedButton(
+            onClick = onEventsClick,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(R.string.manage_events))
         }
     }
 
@@ -118,6 +127,51 @@ fun HomeScreen(
                 showDatePicker = false
             }
         )
+    }
+    selectedStock?.let { stock ->
+        StockDetailDialog(stock = stock, onDismiss = { selectedStock = null })
+    }
+}
+
+@Composable
+private fun StockDashboardCard(
+    stock: List<ProductStock>,
+    onStockSelected: (ProductStock) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(stringResource(R.string.stock_on_hand), style = MaterialTheme.typography.titleLarge)
+            Text(
+                stringResource(R.string.tap_stock_for_details),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (stock.isEmpty()) {
+                Text(stringResource(R.string.no_stock_available))
+            } else {
+                stock.forEach { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onStockSelected(item) },
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(item.variantName ?: item.name.name.lowercase().replaceFirstChar(Char::uppercase))
+                        Text(
+                            stringResource(
+                                R.string.stock_quantity_line,
+                                formatStockGrams(item.availableWeightGrams),
+                                formatQuantityMilli(item.availableBagEquivalentMilli)
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
